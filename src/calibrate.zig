@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 const std = @import("std");
+const admission = @import("admission.zig");
 const config = @import("config.zig");
 const linux = std.os.linux;
 
@@ -250,6 +251,28 @@ pub fn observeDomain(allocator: std.mem.Allocator, input: []const u8, path: []co
     }
     if (!found) return error.DomainNotFound;
     return out.toOwnedSlice(allocator);
+}
+
+pub fn admit(allocator: std.mem.Allocator, calibrated: []u8, label: []const u8, stderr: *std.Io.Writer) ![]u8 {
+    var output = calibrated;
+    while (true) {
+        const cfg = switch (config.parse(output)) {
+            .config => |cfg| cfg,
+            .diagnostic => |diag| {
+                try stderr.print("{s}:{d}: {s}: {s}\n", .{ label, diag.line, @tagName(diag.reason), diag.key });
+                return error.InvalidConfiguration;
+            },
+        };
+        const shortfall = admission.check(&cfg) orelse return output;
+        try stderr.print(
+            "domain {s}: needs {d} {s} of {s} on tier {s}, {d} available; observing it instead\n",
+            .{
+                shortfall.domain,             shortfall.requested, admission.unit(shortfall.resource),
+                @tagName(shortfall.resource), shortfall.tier,      shortfall.available,
+            },
+        );
+        output = try observeDomain(allocator, output, shortfall.domain);
+    }
 }
 
 pub fn providerOf(input: []const u8, tier: []const u8) ?[]const u8 {
